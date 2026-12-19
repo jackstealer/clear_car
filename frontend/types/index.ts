@@ -1,26 +1,29 @@
 export interface RTOData {
-  owner_count: number;
-  registration_date: string;
-  insurance_expiry: string;
-  hypothecation: boolean;
-  challan_count: number;
-  challan_amount: number;
-  blacklist_status: boolean;
-  fitness_upto: string;
+  // null means the provider did not say
+  owner_count: number | null;
+  registration_date: string | null;
+  insurance_expiry: string | null;
+  hypothecation: boolean | null;
+  challan_count: number | null;
+  challan_amount: number | null;
+  blacklist_status: boolean | null;
+  fitness_upto: string | null;
   fuel_type: string;
   make: string;
   model: string;
-  year: number;
+  year: number | null;
   color: string;
   rto_location: string;
   vehicle_class: string;
+  is_mock: boolean;
 }
 
 export interface DamageDetection {
   class_name: string;
-  confidence: number;
+  confidence?: number;
+  location?: string;
   severity: 'minor' | 'moderate' | 'severe';
-  bbox: [number, number, number, number];
+  bbox?: [number, number, number, number];
   repair_cost_min: number;
   repair_cost_max: number;
 }
@@ -31,6 +34,7 @@ export interface DamageData {
   total_repair_estimate_max: number;
   detections_per_photo: DamageDetection[][];
   annotated_photo_urls: string[];
+  photos_checked: number;
   total_detections: number;
   severe_detections: number;
   unavailable?: boolean;
@@ -52,10 +56,9 @@ export interface PriceData {
   asking_price_inr: number | null;
   asking_vs_market_pct: number | null;
   verdict: 'underpriced' | 'fair' | 'overpriced';
-  market_percentile: number;
+  market_percentile: number | null;
   similar_listings: SimilarListing[];
-  price_trend_6m: { month: string; avg_price: number }[];
-  confidence: string;
+  confidence: 'high' | 'medium' | 'low';
 }
 
 export interface KnownFault {
@@ -75,14 +78,6 @@ export interface MaintenanceData {
     parts_replacement: number;
     major_service: number;
   };
-}
-
-export interface NegotiationData {
-  whatsapp_message: string;
-  negotiation_points: string[];
-  offer_price: number;
-  max_price: number;
-  potential_savings: number;
 }
 
 export interface TrustScore {
@@ -112,7 +107,7 @@ export interface Report {
 
 export interface CreateReportRequest {
   vehicle_number: string;
-  listing_url?: string;
+  asking_price?: number;
   photo_urls?: string[];
 }
 

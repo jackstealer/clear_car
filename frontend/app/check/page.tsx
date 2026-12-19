@@ -4,59 +4,72 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useClearCarStore } from '@/lib/store';
 import { createReport, uploadPhotos } from '@/lib/api';
-import HudLabel from '@/components/common/HudLabel';
-import GlassCard from '@/components/common/GlassCard';
 import LoadingSpinner from '@/components/common/LoadingSpinner';
-import { formatVehicleNumber, isValidVehicleNumber, detectPlatform } from '@/lib/utils';
-import { Upload, X } from 'lucide-react';
+import PlateInput from '@/components/common/PlateInput';
+import { Scan } from '@/components/stage/Stage';
+import RecentReports from '@/components/report/RecentReports';
+import { formatINR, formatLakh, isValidVehicleNumber } from '@/lib/utils';
+import { isBharatSeries, stateOf } from '@/lib/india';
+import { X } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
+
+const MAX_PHOTOS = 6;
+const MIN_PRICE = 10_000; // Same limit as ReportCreate in backend/schemas/report.py
 
 export default function CheckPage() {
   const router = useRouter();
-  const { vehicleNumber, setVehicleNumber, inputMode, setInputMode, uploadedPhotos, addPhoto, removePhoto } = useClearCarStore();
-  
-  const [localVehicleNumber, setLocalVehicleNumber] = useState(vehicleNumber);
-  const [listingUrl, setListingUrl] = useState('');
+  const { vehicleNumber, setVehicleNumber } = useClearCarStore();
+  const state = stateOf(vehicleNumber);
+
+  const [askingPrice, setAskingPrice] = useState('');
+  const [photos, setPhotos] = useState<{ file: File; preview: string }[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const { getRootProps, getInputProps } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
     accept: {
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
     },
     maxSize: 10 * 1024 * 1024, // 10MB
-    maxFiles: 6,
-    onDrop: (acceptedFiles) => {
-      acceptedFiles.forEach((file) => {
-        if (uploadedPhotos.length < 6) {
-          addPhoto(file);
-        }
-      });
+    onDrop: (accepted, rejected) => {
+      const room = MAX_PHOTOS - photos.length;
+      setError(
+        rejected.length > 0 ? 'Photos must be JPEG or PNG, up to 10 MB each.'
+          : accepted.length > room ? `Only ${MAX_PHOTOS} photos can be added.`
+            : ''
+      );
+      setPhotos([
+        ...photos,
+        ...accepted.slice(0, room).map((file) => ({ file, preview: URL.createObjectURL(file) })),
+      ]);
     },
   });
 
-  const handleSubmit = async () => {
+  const removePhoto = (index: number) => {
+    URL.revokeObjectURL(photos[index].preview);
+    setPhotos(photos.filter((_, i) => i !== index));
+  };
+
+  const isValidNumber = isValidVehicleNumber(vehicleNumber);
+  const isValidPrice = askingPrice === '' || Number(askingPrice) >= MIN_PRICE;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
     setIsSubmitting(true);
 
     try {
-      let photoUrls: string[] = [];
+      const photoUrls = photos.length > 0
+        ? (await uploadPhotos(photos.map((photo) => photo.file))).photo_urls
+        : undefined;
 
-      // Upload photos if any
-      if (uploadedPhotos.length > 0) {
-        const uploadResult = await uploadPhotos(uploadedPhotos);
-        photoUrls = uploadResult.photo_urls;
-      }
-
-      // Create report
       const result = await createReport({
-        vehicle_number: localVehicleNumber.replace(/\s/g, ''),
-        listing_url: inputMode === 'url' ? listingUrl : undefined,
-        photo_urls: photoUrls.length > 0 ? photoUrls : undefined,
+        vehicle_number: vehicleNumber,
+        asking_price: askingPrice ? Number(askingPrice) : undefined,
+        photo_urls: photoUrls,
       });
 
-      // Navigate to report page
       router.push(`/report/${result.report_id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create report');
@@ -64,145 +77,95 @@ export default function CheckPage() {
     }
   };
 
-  const isValid = inputMode === 'vehicle' 
-    ? isValidVehicleNumber(localVehicleNumber.replace(/\s/g, ''))
-    : listingUrl.startsWith('http');
-
   return (
-    <div className="min-h-screen pt-24 pb-12">
-      <div className="container mx-auto px-4 max-w-4xl">
-        <HudLabel section="INPUT_CONSOLE" />
+    <div className="grid gap-x-16 px-gutter pb-24 lg:grid-cols-[minmax(0,36rem)_1fr]">
+      <Scan number={vehicleNumber} className="mb-10 h-[17rem] lg:sticky lg:top-[4.25rem] lg:order-last lg:mb-0 lg:h-[calc(100svh-6rem)]" />
+      <div className="lg:pt-10">
+      <form onSubmit={handleSubmit} className="relative max-w-[36rem]">
+        <h1 className="text-title">Check a car</h1>
 
-        <GlassCard withBrackets className="mb-8">
-          {/* Toggle */}
-          <div className="flex gap-4 mb-6">
-            <button
-              onClick={() => setInputMode('vehicle')}
-              className={`flex-1 py-3 px-6 rounded-lg font-mono text-sm uppercase tracking-wider transition-all ${
-                inputMode === 'vehicle'
-                  ? 'bg-clearcar-blue text-white'
-                  : 'bg-clearcar-card text-clearcar-muted hover:text-white'
-              }`}
-            >
-              Vehicle Number
-            </button>
-            <button
-              onClick={() => setInputMode('url')}
-              className={`flex-1 py-3 px-6 rounded-lg font-mono text-sm uppercase tracking-wider transition-all ${
-                inputMode === 'url'
-                  ? 'bg-clearcar-blue text-white'
-                  : 'bg-clearcar-card text-clearcar-muted hover:text-white'
-              }`}
-            >
-              Listing URL
-            </button>
-          </div>
-
-          {/* Input */}
-          {inputMode === 'vehicle' ? (
-            <div className="space-y-2">
-              <input
-                type="text"
-                value={localVehicleNumber}
-                onChange={(e) => {
-                  const formatted = formatVehicleNumber(e.target.value);
-                  setLocalVehicleNumber(formatted);
-                  setVehicleNumber(formatted.replace(/\s/g, ''));
-                }}
-                placeholder="MH 02 AB 1234"
-                className="w-full px-6 py-4 bg-clearcar-card border border-clearcar-border rounded-lg text-white placeholder:text-clearcar-muted glow-input font-mono text-lg"
-              />
-              {localVehicleNumber && (
-                <p className={`text-sm ${isValidVehicleNumber(localVehicleNumber.replace(/\s/g, '')) ? 'text-clearcar-success' : 'text-clearcar-danger'}`}>
-                  {isValidVehicleNumber(localVehicleNumber.replace(/\s/g, '')) ? '✓ Valid format' : '✗ Invalid format'}
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <input
-                type="url"
-                value={listingUrl}
-                onChange={(e) => setListingUrl(e.target.value)}
-                placeholder="https://www.cars24.com/..."
-                className="w-full px-6 py-4 bg-clearcar-card border border-clearcar-border rounded-lg text-white placeholder:text-clearcar-muted glow-input"
-              />
-              {listingUrl && detectPlatform(listingUrl) && (
-                <p className="text-sm text-clearcar-success">
-                  ✓ {detectPlatform(listingUrl)} detected
-                </p>
-              )}
-            </div>
-          )}
-        </GlassCard>
-
-        {/* Photo Upload */}
-        <GlassCard withBrackets className="mb-8">
-          <h3 className="font-display text-xl font-bold mb-4">
-            Upload Photos (Optional)
-          </h3>
-          <p className="text-sm text-clearcar-muted mb-6">
-            Add up to 6 photos for AI damage detection
+        <div className="mt-10">
+          <label htmlFor="vehicle-number" className="mb-3 block font-medium">Registration number</label>
+          <PlateInput
+            id="vehicle-number"
+            name="vehicle-number"
+            value={vehicleNumber}
+            onValueChange={setVehicleNumber}
+            aria-describedby="vehicle-number-note"
+          />
+          <p id="vehicle-number-note" className={`mt-3 min-h-5 text-sm ${isValidNumber ? 'text-success' : 'text-muted'}`}>
+            {!isValidNumber ? 'State, district, series and four digits, for example MH02AB1234. BH numbers work too.'
+              : isBharatSeries(vehicleNumber) ? 'Bharat series registration'
+                : state ? `${state} registration`
+                  : 'Looks right'}
           </p>
+        </div>
 
+        <div className="mt-8">
+          <label htmlFor="asking-price" className="mb-3 block font-medium">
+            Asking price in ₹ <span className="font-normal text-muted">(optional)</span>
+          </label>
+          <input
+            id="asking-price"
+            name="asking-price"
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            value={askingPrice}
+            onChange={(e) => setAskingPrice(e.target.value.replace(/\D/g, '').slice(0, 9))}
+            placeholder="550000"
+            aria-describedby="asking-price-note"
+            className="w-full rounded-xl border border-ink/40 bg-transparent px-4 py-4 text-2xl tabular-nums placeholder:text-[#8f8f88] focus-visible:outline-offset-8"
+          />
+          <p id="asking-price-note" className={`mt-3 min-h-5 text-sm ${isValidPrice ? 'text-muted' : 'font-medium text-danger'}`}>
+            {!isValidPrice ? 'Enter the full amount, at least ₹10,000'
+              : askingPrice ? `${formatINR(Number(askingPrice))}${Number(askingPrice) >= 100_000 ? ` (${formatLakh(Number(askingPrice))})` : ''}`
+                : 'Tells you whether the car is overpriced'}
+          </p>
+        </div>
+
+        <fieldset className="mt-8">
+          <legend className="mb-3 font-medium">
+            Photos <span className="font-normal text-muted">(optional)</span>
+          </legend>
           <div
             {...getRootProps()}
-            className="border-2 border-dashed border-clearcar-border rounded-lg p-8 text-center cursor-pointer hover:border-clearcar-blue transition-colors"
+            className={`cursor-pointer rounded-xl border border-dashed border-ink/50 px-6 py-9 transition-colors duration-200 hover:border-hot ${isDragActive ? 'bg-hot/20' : 'bg-panel'}`}
           >
-            <input {...getInputProps()} />
-            <Upload className="w-12 h-12 mx-auto mb-4 text-clearcar-muted" />
-            <p className="text-clearcar-muted">
-              Drag & drop photos here, or click to select
-            </p>
-            <p className="text-xs text-clearcar-muted mt-2">
-              {uploadedPhotos.length}/6 photos added
+            <input {...getInputProps()} aria-label="Car photos" />
+            <p className="font-medium">{isDragActive ? 'Drop to add' : 'Drop photos here, or choose files'}</p>
+            <p className="mt-1 text-sm tabular-nums text-muted">
+              {`JPEG or PNG, up to 10 MB each. ${photos.length} of ${MAX_PHOTOS} added.`}
             </p>
           </div>
 
-          {/* Photo previews */}
-          {uploadedPhotos.length > 0 && (
-            <div className="grid grid-cols-3 gap-4 mt-6">
-              {uploadedPhotos.map((photo, index) => (
-                <div key={index} className="relative group">
-                  <img
-                    src={URL.createObjectURL(photo)}
-                    alt={`Photo ${index + 1}`}
-                    className="w-full h-32 object-cover rounded-lg"
-                  />
+          {photos.length > 0 && (
+            <ul className="mt-4 grid grid-cols-3 gap-3">
+              {photos.map((photo, index) => (
+                <li key={photo.preview} className="relative">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
+                  <img src={photo.preview} alt={`Photo ${index + 1}`} width={180} height={128} className="h-32 w-full object-cover" />
                   <button
+                    type="button"
+                    aria-label={`Remove photo ${index + 1}`}
                     onClick={() => removePhoto(index)}
-                    className="absolute top-2 right-2 p-1 bg-clearcar-danger rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center bg-black text-white hover:bg-hot hover:text-black"
                   >
-                    <X size={16} />
+                    <X size={18} aria-hidden="true" />
                   </button>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
-        </GlassCard>
+        </fieldset>
 
-        {/* Error */}
-        {error && (
-          <div className="mb-6 p-4 bg-clearcar-danger/10 border border-clearcar-danger rounded-lg text-clearcar-danger">
-            {error}
-          </div>
-        )}
+        {error && <p role="alert" className="mt-6 border border-danger bg-panel/50 p-4 text-danger">{error}</p>}
 
-        {/* Submit */}
-        <button
-          onClick={handleSubmit}
-          disabled={!isValid || isSubmitting}
-          className="w-full py-4 bg-clearcar-blue text-white rounded-lg font-mono text-sm uppercase tracking-wider hover:shadow-[0_0_30px_rgba(0,102,255,0.4)] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {isSubmitting ? (
-            <div className="flex items-center justify-center gap-3">
-              <LoadingSpinner size="sm" />
-              <span>Generating Report...</span>
-            </div>
-          ) : (
-            'Generate Report →'
-          )}
+        <button type="submit" disabled={!isValidNumber || !isValidPrice || isSubmitting} aria-busy={isSubmitting} className="button mt-9 w-full sm:w-auto sm:min-w-[15rem]">
+          {isSubmitting ? <><LoadingSpinner size="sm" /> Creating Report…</> : 'Create Report'}
         </button>
+      </form>
+      <RecentReports />
       </div>
     </div>
   );

@@ -4,13 +4,12 @@ from typing import Dict, Any, List
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 from models.known_fault import KnownFault
-import httpx
-from bs4 import BeautifulSoup
+from datetime import date
 
 logger = logging.getLogger(__name__)
 
 
-async def predict_maintenance_cost(
+def predict_maintenance_cost(
     db: Session,
     make: str,
     model: str,
@@ -30,17 +29,13 @@ async def predict_maintenance_cost(
     Returns:
         Dictionary containing maintenance predictions
     """
+    car_age = max(0, date.today().year - year)
     try:
         # Get known faults from database
-        known_faults = await _get_known_faults(db, make, model, year)
+        known_faults = _get_known_faults(db, make, model, year)
         
         # Calculate maintenance costs
-        car_age = 2025 - year
         costs = _calculate_maintenance_costs(make, model, car_age, current_mileage)
-        
-        # If no faults in DB, try scraping Team-BHP or other forums
-        if not known_faults:
-            known_faults = await _scrape_known_issues(make, model, year)
         
         return {
             'yr1_cost': costs['yr1'],
@@ -56,7 +51,7 @@ async def predict_maintenance_cost(
         return _get_fallback_maintenance_estimate(car_age, current_mileage)
 
 
-async def _get_known_faults(
+def _get_known_faults(
     db: Session,
     make: str,
     model: str,
@@ -85,37 +80,6 @@ async def _get_known_faults(
     except Exception as e:
         logger.error(f"Error querying known faults: {e}")
         return []
-
-
-async def _scrape_known_issues(make: str, model: str, year: int) -> List[Dict[str, Any]]:
-    """
-    Scrape known issues from automotive forums and review sites.
-    Focuses on Team-BHP, CarDekho reviews, etc.
-    """
-    known_issues = []
-    
-    try:
-        # Search Team-BHP forum
-        search_query = f"{make} {model} {year} problems issues"
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            # This is a simplified example - actual implementation would need
-            # proper forum scraping with authentication and rate limiting
-            response = await client.get(
-                f"https://www.team-bhp.com/forum/search.php",
-                params={'query': search_query},
-                headers={'User-Agent': 'Mozilla/5.0'}
-            )
-            
-            if response.status_code == 200:
-                soup = BeautifulSoup(response.text, 'html.parser')
-                # Parse forum posts for common issues
-                # This is placeholder - actual parsing would be more complex
-                logger.info(f"Scraped Team-BHP for {make} {model}")
-                
-    except Exception as e:
-        logger.warning(f"Could not scrape known issues: {e}")
-    
-    return known_issues
 
 
 def _calculate_maintenance_costs(

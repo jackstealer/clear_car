@@ -1,6 +1,6 @@
 """Train XGBoost price prediction model."""
+from datetime import date
 import pandas as pd
-import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import mean_absolute_percentage_error, r2_score
@@ -12,7 +12,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-def train_price_model(data_path: str, output_path: str = './price_model.json'):
+def train_price_model(data_path: str, output_path: str = './price_model.joblib'):
     """
     Train XGBoost model for used car price prediction.
     
@@ -27,28 +27,19 @@ def train_price_model(data_path: str, output_path: str = './price_model.json'):
     
     # Feature engineering
     logger.info("Engineering features...")
-    df['car_age'] = 2025 - df['year']
-    df['price_per_km'] = df['selling_price'] / (df['km_driven'] + 1)
+    df['car_age'] = date.today().year - df['year']
     
     # Encode categorical features
     encoders = {}
-    categorical_cols = ['make', 'model', 'fuel', 'transmission', 'owner', 'seller_type', 'city']
+    categorical_cols = ['make', 'model', 'fuel', 'city']
     
     for col in categorical_cols:
-        if col in df.columns:
-            le = LabelEncoder()
-            df[f'{col}_enc'] = le.fit_transform(df[col].astype(str))
-            encoders[col] = le
+        le = LabelEncoder()
+        df[f'{col}_enc'] = le.fit_transform(df[col].astype(str))
+        encoders[col] = le
     
-    # Select features
-    feature_cols = [
-        'make_enc', 'model_enc', 'car_age', 'km_driven',
-        'fuel_enc', 'transmission_enc', 'owner_enc',
-        'seller_type_enc', 'city_enc'
-    ]
-    
-    # Filter to available columns
-    feature_cols = [col for col in feature_cols if col in df.columns]
+    # Same features, in the same order, as _predict_price in services/price_service.py
+    feature_cols = ['make_enc', 'model_enc', 'car_age', 'km_driven', 'fuel_enc', 'city_enc']
     
     X = df[feature_cols]
     y = df['selling_price']
@@ -119,10 +110,10 @@ if __name__ == "__main__":
     
     if len(sys.argv) < 2:
         print("Usage: python train_price_model.py <data_path> [output_path]")
-        print("Example: python train_price_model.py ./data/used_cars.csv ./price_model.json")
+        print("Example: python train_price_model.py ./data/used_cars.csv ./price_model.joblib")
         sys.exit(1)
     
     data_path = sys.argv[1]
-    output_path = sys.argv[2] if len(sys.argv) > 2 else './price_model.json'
+    output_path = sys.argv[2] if len(sys.argv) > 2 else './price_model.joblib'
     
     train_price_model(data_path, output_path)

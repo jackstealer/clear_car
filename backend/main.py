@@ -2,11 +2,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from config import settings
-from database import engine, Base
+from database import engine
 from routers import reports, vehicle, damage, price, negotiate, upload
-from pathlib import Path
 import logging
 
 # Configure logging
@@ -16,9 +15,6 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-
-# Create database tables
-Base.metadata.create_all(bind=engine)
 
 # Create FastAPI app
 app = FastAPI(
@@ -33,8 +29,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -46,14 +41,9 @@ app.include_router(price.router, prefix="/api/v1/price", tags=["Price"])
 app.include_router(negotiate.router, prefix="/api/v1/negotiate", tags=["Negotiate"])
 app.include_router(upload.router, prefix="/api/v1/upload", tags=["Upload"])
 
-# Mount uploads directory for static file serving
-upload_dir = Path(settings.UPLOAD_DIR)
-upload_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
-
 
 @app.get("/")
-async def root():
+def root():
     """Root endpoint."""
     return {
         "message": "ClearCar API",
@@ -63,8 +53,14 @@ async def root():
 
 
 @app.get("/health")
-async def health_check():
-    """Health check endpoint."""
+def health_check():
+    """Health check endpoint: healthy only when the database answers."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        return JSONResponse(status_code=503, content={"status": "unhealthy"})
     return {"status": "healthy"}
 
 

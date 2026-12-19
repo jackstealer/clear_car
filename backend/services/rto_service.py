@@ -1,113 +1,80 @@
 """RTO data service using multiple providers."""
-import httpx
-import logging
-from datetime import datetime, date
-from typing import Dict, Any, Optional
-from config import settings
+import hashlib
 import json
+import logging
+import re
+from datetime import date, datetime, timezone
+from typing import Any, Dict, Optional
+import httpx
+import redis
+from config import is_configured, settings
 
 logger = logging.getLogger(__name__)
 
-# Try to import redis, but make it optional
-try:
-    import redis
-    redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
-    REDIS_AVAILABLE = True
-except Exception as e:
-    logger.warning(f"Redis not available: {e}")
-    redis_client = None
-    REDIS_AVAILABLE = False
+# Optional cache: every call is guarded, so a missing Redis only costs a lookup
+redis_client = redis.from_url(
+    settings.REDIS_URL,
+    decode_responses=True,
+    socket_connect_timeout=1,
+    socket_timeout=1
+) if settings.REDIS_URL else None
 
 
-async def fetch_vehicle_history(vehicle_number: str) -> Dict[str, Any]:
+async def fetch_vehicle_history(vehicle_number: str) -> Optional[Dict[str, Any]]:
     """
-    Fetch vehicle history from RTO API with caching.
-    Supports multiple providers: RapidAPI, InvincibleOcean, or Mock data.
-    
+    Fetch vehicle history from the configured RTO providers, with caching.
+
     Args:
         vehicle_number: Vehicle registration number (e.g., MH02AB1234)
-        
+
     Returns:
-        Dictionary containing vehicle history data
+        Vehicle history, or None when no provider has it. Demo data is only
+        returned with USE_MOCK_RTO on, and always carries is_mock=True.
     """
-    # Check cache first (if Redis is available)
     cache_key = f"rto:{vehicle_number}"
-    if REDIS_AVAILABLE and redis_client:
+    if redis_client:
         try:
             cached_data = redis_client.get(cache_key)
             if cached_data:
-                logger.info(f"Cache hit for vehicle {vehicle_number}")
                 return json.loads(cached_data)
         except Exception as e:
             logger.warning(f"Redis cache read failed: {e}")
-    
-    # Try RapidAPI first (if configured)
-    rapidapi_key = settings.RAPIDAPI_KEY
-    if rapidapi_key and rapidapi_key != 'your-rapidapi-key-here':
-        try:
-            logger.info(f"Attempting to fetch RTO data from RapidAPI for {vehicle_number}")
-            data = await _fetch_from_rapidapi(vehicle_number, rapidapi_key)
-            if data:
-                _cache_data(cache_key, data)
-                logger.info(f"Successfully using RapidAPI data for {vehicle_number}")
-                return data
-        except Exception as e:
-            logger.warning(f"RapidAPI failed: {e}, trying next provider")
-    
-    # Try InvincibleOcean (if configured and not in mock mode)
-    if not settings.USE_MOCK_RTO:
-        try:
-            data = await _fetch_from_invincible_ocean(vehicle_number)
-            if data:
-                _cache_data(cache_key, data)
-                return data
-        except Exception as e:
-            logger.warning(f"InvincibleOcean failed: {e}, falling back to mock data")
-    
-    # Fallback to improved mock data
-    logger.info(f"Using improved mock data for {vehicle_number}")
-    mock_data = _get_mock_rto_data(vehicle_number)
-    _cache_data(cache_key, mock_data)
-    return mock_data
+
+    data = None
+    if is_configured(settings.RAPIDAPI_KEY):
+        data = await _fetch_from_rapidapi(vehicle_number, settings.RAPIDAPI_KEY)
+    if data is None and is_configured(settings.INVINCIBLE_OCEAN_CLIENT_ID):
+        data = await _fetch_from_invincible_ocean(vehicle_number)
+
+    if data:
+        _cache_data(cache_key, data)
+        return data
+
+    if settings.USE_MOCK_RTO:
+        logger.warning("No RTO provider answered: returning demo data")
+        return _get_mock_rto_data(vehicle_number)
+
+    logger.error("No RTO provider returned data")
+    return None
 
 
 async def _fetch_from_rapidapi(vehicle_number: str, api_key: str) -> Optional[Dict[str, Any]]:
     """Fetch data from RapidAPI."""
     try:
-        # Log the attempt
-        logger.info(f"Calling RapidAPI for vehicle: {vehicle_number}")
-        logger.info(f"API Key (first 10 chars): {api_key[:10]}...")
-        
         async with httpx.AsyncClient(timeout=10.0) as client:
-            # Try the first common endpoint format
-            url = "https://vehicle-registration-details.p.rapidapi.com/regn"
-            headers = {
-                "X-RapidAPI-Key": api_key,
-                "X-RapidAPI-Host": "vehicle-registration-details.p.rapidapi.com"
-            }
-            params = {"regn_no": vehicle_number}
-            
-            logger.info(f"Request URL: {url}")
-            logger.info(f"Request params: {params}")
-            
-            response = await client.get(url, headers=headers, params=params)
-            
-            logger.info(f"Response status: {response.status_code}")
-            logger.info(f"Response body: {response.text[:200]}")
-            
+            response = await client.get(
+                "https://vehicle-registration-details.p.rapidapi.com/regn",
+                headers={
+                    "X-RapidAPI-Key": api_key,
+                    "X-RapidAPI-Host": "vehicle-registration-details.p.rapidapi.com"
+                },
+                params={"regn_no": vehicle_number}
+            )
             response.raise_for_status()
-            data = response.json()
-            
-            # Normalize RapidAPI response
-            normalized_data = _normalize_rapidapi_response(data, vehicle_number)
-            logger.info(f"Successfully fetched RTO data from RapidAPI for {vehicle_number}")
-            return normalized_data
-            
-    except httpx.HTTPStatusError as e:
-        logger.error(f"RapidAPI HTTP error for {vehicle_number}: {e.response.status_code} - {e.response.text[:200]}")
-        return None
+            return _normalize_rapidapi_response(response.json(), vehicle_number)
     except Exception as e:
-        logger.error(f"RapidAPI error for {vehicle_number}: {e}")
+        # The type only: httpx messages can contain the vehicle number
+        logger.error(f"RapidAPI lookup failed: {type(e).__name__}")
         return None
 
 
@@ -125,97 +92,106 @@ async def _fetch_from_invincible_ocean(vehicle_number: str) -> Optional[Dict[str
                 json={"id_number": vehicle_number}
             )
             response.raise_for_status()
-            data = response.json()
-            
-            # Normalize InvincibleOcean response
-            normalized_data = _normalize_invincible_ocean_response(data, vehicle_number)
-            logger.info(f"Successfully fetched RTO data from InvincibleOcean for {vehicle_number}")
-            return normalized_data
-            
+            return _normalize_invincible_ocean_response(response.json(), vehicle_number)
     except Exception as e:
-        logger.error(f"InvincibleOcean error for {vehicle_number}: {e}")
+        logger.error(f"InvincibleOcean lookup failed: {type(e).__name__}")
         return None
 
 
 def _cache_data(cache_key: str, data: Dict[str, Any]) -> None:
     """Cache data in Redis if available."""
-    if REDIS_AVAILABLE and redis_client:
+    if redis_client:
         try:
-            redis_client.setex(cache_key, 2592000, json.dumps(data, default=str))  # 30 days
-            logger.info(f"Cached data for {cache_key}")
+            redis_client.setex(cache_key, settings.REPORT_CACHE_TTL_SECONDS, json.dumps(data))
         except Exception as e:
             logger.warning(f"Redis cache write failed: {e}")
 
 
-def _normalize_rapidapi_response(api_data: Dict[str, Any], vehicle_number: str) -> Dict[str, Any]:
-    """Normalize RapidAPI response to our schema."""
-    # RapidAPI response structure varies, adapt as needed
+# Providers leave fields out. A missing field stays None ("unknown"): guessing a
+# default here would tell a buyer that a car with no data has a clean record.
+
+def _int(value: Any) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _yes(value: Any) -> Optional[bool]:
+    if value is None or value == "":
+        return None
+    return str(value).strip().lower() in ("yes", "y", "true", "1")
+
+
+def _year(value: Any) -> Optional[int]:
+    """Find the year in 2019, '2019-04-01' or '01-Apr-2019'."""
+    match = re.search(r"(?:19|20)\d{2}", str(value or ""))
+    return int(match.group()) if match else None
+
+
+def _normalize_rapidapi_response(api_data: Dict[str, Any], vehicle_number: str) -> Optional[Dict[str, Any]]:
+    """Normalize RapidAPI response to our schema, or None if it holds no vehicle."""
     result = api_data.get("data", api_data)
-    
+    if not result or not result.get("maker"):
+        return None
+
     return {
         "vehicle_number": vehicle_number,
-        "make": result.get("maker", "Unknown"),
-        "model": result.get("model", "Unknown"),
-        "year": int(result.get("registration_year", 2020)),
-        "fuel_type": result.get("fuel_type", "Unknown"),
-        "color": result.get("color", "Unknown"),
-        "owner_count": int(result.get("owner_count", 1)),
-        "registration_date": result.get("registration_date", ""),
-        "insurance_expiry": result.get("insurance_validity", ""),
-        "hypothecation": result.get("financed", "No").lower() == "yes",
-        "challan_count": int(result.get("challan_count", 0)),
-        "challan_amount": int(result.get("challan_amount", 0)),
-        "blacklist_status": result.get("blacklist", "No").lower() == "yes",
-        "fitness_upto": result.get("fitness_upto", ""),
-        "vehicle_class": result.get("vehicle_class", "Unknown"),
-        "rto_location": result.get("rto", "Unknown"),
-        "last_fetched_at": datetime.now().isoformat()
+        "make": result["maker"],
+        "model": result.get("model") or "Unknown",
+        "year": _year(result.get("registration_year") or result.get("registration_date")),
+        "fuel_type": result.get("fuel_type") or "Unknown",
+        "color": result.get("color") or "Unknown",
+        "owner_count": _int(result.get("owner_count")),
+        "registration_date": result.get("registration_date"),
+        "insurance_expiry": result.get("insurance_validity"),
+        "hypothecation": _yes(result.get("financed")),
+        "challan_count": _int(result.get("challan_count")),
+        "challan_amount": _int(result.get("challan_amount")),
+        "blacklist_status": _yes(result.get("blacklist")),
+        "fitness_upto": result.get("fitness_upto"),
+        "vehicle_class": result.get("vehicle_class") or "Unknown",
+        "rto_location": result.get("rto") or "Unknown",
+        "is_mock": False,
+        "last_fetched_at": datetime.now(timezone.utc).isoformat()
     }
 
 
-def _normalize_invincible_ocean_response(api_data: Dict[str, Any], vehicle_number: str) -> Dict[str, Any]:
-    """Normalize InvincibleOcean API response to our schema."""
-    result = api_data.get("result", {})
-    
-    # Parse owner count from serial number
-    owner_serial = result.get("owner_serial_number", "1")
-    owner_count = int(owner_serial) if owner_serial.isdigit() else 1
-    
-    # Parse hypothecation
-    hypothecation_details = result.get("hypothecation_details", "")
-    has_hypothecation = bool(hypothecation_details and hypothecation_details.strip())
-    
-    # Parse challan details
-    challan_details = result.get("challan_details", {})
-    challan_count = challan_details.get("count", 0) if isinstance(challan_details, dict) else 0
-    challan_amount = challan_details.get("total_amount", 0) if isinstance(challan_details, dict) else 0
-    
-    # Parse blacklist status
-    blacklist_status = result.get("blacklist_status", "").lower() == "yes"
-    
+def _normalize_invincible_ocean_response(api_data: Dict[str, Any], vehicle_number: str) -> Optional[Dict[str, Any]]:
+    """Normalize InvincibleOcean response to our schema, or None if it holds no vehicle."""
+    result = api_data.get("result") or {}
+    make, _, model = (result.get("maker_model") or "").strip().partition(" ")
+    if not make:
+        return None
+
+    hypothecation = result.get("hypothecation_details")
+    challans = result.get("challan_details")
+    challans = challans if isinstance(challans, dict) else {}
+
     return {
         "vehicle_number": vehicle_number,
-        "make": result.get("maker_model", "").split()[0] if result.get("maker_model") else "Unknown",
-        "model": " ".join(result.get("maker_model", "").split()[1:]) if result.get("maker_model") else "Unknown",
-        "year": int(result.get("registration_date", "")[:4]) if result.get("registration_date") else None,
-        "fuel_type": result.get("fuel_type", "Unknown"),
-        "color": result.get("color", "Unknown"),
-        "owner_count": owner_count,
+        "make": make,
+        "model": model or "Unknown",
+        "year": _year(result.get("registration_date")),
+        "fuel_type": result.get("fuel_type") or "Unknown",
+        "color": result.get("color") or "Unknown",
+        "owner_count": _int(result.get("owner_serial_number")),
         "registration_date": result.get("registration_date"),
         "insurance_expiry": result.get("vehicle_insurance_upto"),
-        "hypothecation": has_hypothecation,
-        "challan_count": challan_count,
-        "challan_amount": challan_amount,
-        "blacklist_status": blacklist_status,
+        "hypothecation": None if hypothecation is None else bool(str(hypothecation).strip()),
+        "challan_count": _int(challans.get("count")),
+        "challan_amount": _int(challans.get("total_amount")),
+        "blacklist_status": _yes(result.get("blacklist_status")),
         "fitness_upto": result.get("fitness_upto"),
-        "vehicle_class": result.get("vehicle_class", "Unknown"),
-        "rto_location": result.get("registered_at", "Unknown"),
-        "last_fetched_at": datetime.now().isoformat()
+        "vehicle_class": result.get("vehicle_class") or "Unknown",
+        "rto_location": result.get("registered_at") or "Unknown",
+        "is_mock": False,
+        "last_fetched_at": datetime.now(timezone.utc).isoformat()
     }
 
 
 def _get_mock_rto_data(vehicle_number: str) -> Dict[str, Any]:
-    """Generate realistic mock RTO data for development."""
+    """Generate demo RTO data for development, marked is_mock."""
     # Extract state code from vehicle number
     state_code = vehicle_number[:2] if len(vehicle_number) >= 2 else "MH"
     
@@ -232,7 +208,6 @@ def _get_mock_rto_data(vehicle_number: str) -> Dict[str, Any]:
     
     # Generate varied data based on vehicle number hash
     # This makes each vehicle number return consistent but different data
-    import hashlib
     hash_val = int(hashlib.md5(vehicle_number.encode()).hexdigest(), 16)
     
     # Vehicle makes and models
@@ -274,7 +249,7 @@ def _get_mock_rto_data(vehicle_number: str) -> Dict[str, Any]:
     registration_date = f"{year}-{month:02d}-{day:02d}"
     
     # Calculate insurance expiry (1-2 years from now)
-    insurance_year = 2025 + (hash_val % 2)
+    insurance_year = date.today().year + 1 + (hash_val % 2)
     insurance_month = 1 + (hash_val % 12)
     insurance_expiry = f"{insurance_year}-{insurance_month:02d}-{day:02d}"
     
@@ -299,5 +274,6 @@ def _get_mock_rto_data(vehicle_number: str) -> Dict[str, Any]:
         "fitness_upto": fitness_upto,
         "vehicle_class": "Motor Car",
         "rto_location": state_map.get(state_code, "Unknown"),
-        "last_fetched_at": datetime.now().isoformat()
+        "is_mock": True,
+        "last_fetched_at": datetime.now(timezone.utc).isoformat()
     }

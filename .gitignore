@@ -15,8 +15,6 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
 parts/
 sdist/
 var/
@@ -53,6 +51,7 @@ out/
 next-env.d.ts
 
 # Testing
+.playwright-mcp/
 .coverage
 .pytest_cache/
 htmlcov/
@@ -93,10 +92,3 @@ dump.rdb
 celerybeat-schedule
 celerybeat.pid
 
-# Documentation (temporary/generated)
-ERRORS_FIXED.txt
-CURRENT_STATUS_FINAL.txt
-APPLICATION_RUNNING.txt
-RUNNING.txt
-STATUS.txt
-FINAL_FIX.txt

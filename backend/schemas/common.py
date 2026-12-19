@@ -8,10 +8,3 @@ class SuccessResponse(BaseModel):
     success: bool = True
     data: Any
     error: Optional[str] = None
-
-
-class ErrorResponse(BaseModel):
-    """Standard error response envelope."""
-    success: bool = False
-    data: Optional[Any] = None
-    error: str

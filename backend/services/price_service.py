@@ -2,12 +2,11 @@
 import logging
 from typing import Dict, Any, List, Optional
 from pathlib import Path
-import joblib
-import numpy as np
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
 from models.listing_cache import ListingCache
-from datetime import datetime, timedelta
+from datetime import date
+from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +22,7 @@ def _load_model():
         try:
             model_path = Path(settings.PRICE_MODEL_PATH)
             if model_path.exists():
+                import joblib  # only in requirements-ml.txt
                 model_data = joblib.load(model_path)
                 _price_model = model_data['model']
                 _label_encoders = model_data['encoders']
@@ -34,7 +34,7 @@ def _load_model():
     return _price_model, _label_encoders
 
 
-async def check_price(
+def check_price(
     db: Session,
     make: str,
     model: str,
@@ -62,7 +62,7 @@ async def check_price(
     """
     try:
         # Get ML prediction
-        fair_price = await _predict_price(make, model, year, mileage, fuel_type, city)
+        fair_price = _predict_price(make, model, year, mileage, fuel_type, city)
         
         # Get similar listings from database
         similar_listings = _get_similar_listings(db, make, model, year, mileage, fuel_type, city)
@@ -72,7 +72,7 @@ async def check_price(
             prices = [listing['asking_price'] for listing in similar_listings]
             market_percentile = _calculate_percentile(fair_price, prices)
         else:
-            market_percentile = 50  # Default to median
+            market_percentile = None  # Nothing to compare with
         
         # Determine verdict
         verdict = "fair"
@@ -89,16 +89,12 @@ async def check_price(
             else:
                 verdict = "fair"
         
-        # Get price trend (mock for now - would need historical data)
-        price_trend = _get_price_trend(make, model, year)
-        
         return {
             'fair_price_inr': int(fair_price),
             'asking_price_inr': asking_price,
             'asking_vs_market_pct': asking_vs_market_pct,
             'market_percentile': market_percentile,
             'similar_listings': similar_listings[:10],  # Top 10
-            'price_trend_6m': price_trend,
             'verdict': verdict,
             'confidence': 'high' if len(similar_listings) >= 5 else 'medium' if len(similar_listings) >= 2 else 'low'
         }
@@ -109,7 +105,7 @@ async def check_price(
         return _get_fallback_price_estimate(make, model, year, mileage, asking_price)
 
 
-async def _predict_price(
+def _predict_price(
     make: str,
     model: str,
     year: int,
@@ -126,7 +122,7 @@ async def _predict_price(
     
     try:
         # Prepare features
-        car_age = 2025 - year
+        car_age = max(0, date.today().year - year)
         
         # Encode categorical features
         make_enc = encoders['make'].transform([make])[0] if 'make' in encoders else 0
@@ -135,14 +131,14 @@ async def _predict_price(
         city_enc = encoders['city'].transform([city])[0] if 'city' in encoders else 0
         
         # Create feature vector
-        features = np.array([[
+        features = [[
             make_enc,
             model_enc,
             car_age,
             mileage,
             fuel_enc,
             city_enc
-        ]])
+        ]]
         
         # Predict
         predicted_price = price_model.predict(features)[0]
@@ -174,7 +170,7 @@ def _simple_price_estimation(make: str, model: str, year: int, mileage: int, fue
         base_price = segment_base_prices[make][model]
     
     # Apply depreciation (15% first year, 10% subsequent years)
-    car_age = 2025 - year
+    car_age = max(0, date.today().year - year)
     if car_age == 0:
         depreciation = 0
     elif car_age == 1:
@@ -249,25 +245,6 @@ def _calculate_percentile(value: float, values: List[float]) -> int:
     return int(percentile)
 
 
-def _get_price_trend(make: str, model: str, year: int) -> List[Dict[str, Any]]:
-    """Get 6-month price trend (mock data - would need historical tracking)."""
-    # This would ideally query historical price data
-    # For now, return mock trend showing typical depreciation
-    base_price = 800000
-    trend = []
-    
-    for i in range(6, 0, -1):
-        month_ago = datetime.now() - timedelta(days=30 * i)
-        # Simulate 1% monthly depreciation
-        price = base_price * (1 + (0.01 * i))
-        trend.append({
-            'month': month_ago.strftime('%b %Y'),
-            'avg_price': int(price)
-        })
-    
-    return trend
-
-
 def _get_fallback_price_estimate(
     make: str,
     model: str,
@@ -294,13 +271,9 @@ def _get_fallback_price_estimate(
         'fair_price_inr': fair_price,
         'asking_price_inr': asking_price,
         'asking_vs_market_pct': asking_vs_market_pct,
-        'market_percentile': 50,
+        'market_percentile': None,
         'similar_listings': [],
-        'price_trend_6m': [],
         'verdict': verdict,
         'confidence': 'low'
     }
 
-
-# Import settings at the end to avoid circular import
-from config import settings

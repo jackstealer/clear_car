@@ -1,28 +1,16 @@
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    g++ \
-    libpq-dev \
-    libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+# Build with --build-arg REQUIREMENTS=requirements-ml.txt to run the trained models
+ARG REQUIREMENTS=requirements.txt
+COPY requirements*.txt ./
+RUN pip install --no-cache-dir -r ${REQUIREMENTS}
 
-# Copy requirements first for better caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Install Playwright browsers
-RUN playwright install chromium
-RUN playwright install-deps chromium
-
-# Copy application code
 COPY . .
 
-# Create uploads directory
-RUN mkdir -p uploads
+RUN useradd --system clearcar && mkdir -p uploads && chown clearcar uploads
+USER clearcar
 
 EXPOSE 8000
 

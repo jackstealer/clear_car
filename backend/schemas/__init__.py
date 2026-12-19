@@ -1,30 +1,5 @@
 """Pydantic schemas for request/response validation."""
-from .vehicle import VehicleHistory, VehicleBase
-from .report import (
-    ReportCreate,
-    ReportResponse,
-    ReportStatus,
-    TrustScore,
-    DamageItem,
-    DamageAnalysis,
-    PriceCheck,
-    MaintenanceCost,
-    NegotiationScript
-)
-from .common import SuccessResponse, ErrorResponse
+from .report import ReportCreate, VehicleNumber
+from .common import SuccessResponse
 
-__all__ = [
-    "VehicleHistory",
-    "VehicleBase",
-    "ReportCreate",
-    "ReportResponse",
-    "ReportStatus",
-    "TrustScore",
-    "DamageItem",
-    "DamageAnalysis",
-    "PriceCheck",
-    "MaintenanceCost",
-    "NegotiationScript",
-    "SuccessResponse",
-    "ErrorResponse"
-]
+__all__ = ["ReportCreate", "VehicleNumber", "SuccessResponse"]

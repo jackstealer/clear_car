@@ -7,7 +7,6 @@ Create Date: 2025-01-01 00:00:00.000000
 """
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision = '001'
@@ -20,14 +19,14 @@ def upgrade() -> None:
     # Create vehicles table
     op.create_table(
         'vehicles',
-        sa.Column('id', postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column('id', sa.String(length=36), nullable=False),
         sa.Column('vehicle_number', sa.String(length=20), nullable=False),
         sa.Column('make', sa.String(length=50), nullable=True),
         sa.Column('model', sa.String(length=100), nullable=True),
         sa.Column('year', sa.Integer(), nullable=True),
         sa.Column('fuel_type', sa.String(length=20), nullable=True),
         sa.Column('color', sa.String(length=30), nullable=True),
-        sa.Column('rto_data', postgresql.JSON(astext_type=sa.Text()), nullable=True),
+        sa.Column('rto_data', sa.JSON(), nullable=True),
         sa.Column('owner_count', sa.Integer(), nullable=True),
         sa.Column('insurance_expiry', sa.Date(), nullable=True),
         sa.Column('hypothecation', sa.Boolean(), nullable=True, server_default='false'),
@@ -35,41 +34,39 @@ def upgrade() -> None:
         sa.Column('fitness_upto', sa.Date(), nullable=True),
         sa.Column('blacklist_status', sa.Boolean(), nullable=True, server_default='false'),
         sa.Column('last_fetched_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=True),
-        sa.PrimaryKeyConstraint('id'),
-        sa.UniqueConstraint('vehicle_number')
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=True),
+        sa.PrimaryKeyConstraint('id')
     )
-    op.create_index(op.f('ix_vehicles_vehicle_number'), 'vehicles', ['vehicle_number'], unique=False)
+    op.create_index(op.f('ix_vehicles_vehicle_number'), 'vehicles', ['vehicle_number'], unique=True)
 
     # Create reports table
     op.create_table(
         'reports',
-        sa.Column('id', postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column('id', sa.String(length=36), nullable=False),
         sa.Column('vehicle_number', sa.String(length=20), nullable=False),
         sa.Column('status', sa.String(length=20), nullable=True, server_default='processing'),
         sa.Column('trust_score', sa.String(length=2), nullable=True),
         sa.Column('trust_score_numeric', sa.Integer(), nullable=True),
-        sa.Column('rto_data', postgresql.JSON(astext_type=sa.Text()), nullable=True),
-        sa.Column('damage_data', postgresql.JSON(astext_type=sa.Text()), nullable=True),
-        sa.Column('price_data', postgresql.JSON(astext_type=sa.Text()), nullable=True),
-        sa.Column('maintenance_data', postgresql.JSON(astext_type=sa.Text()), nullable=True),
+        sa.Column('rto_data', sa.JSON(), nullable=True),
+        sa.Column('damage_data', sa.JSON(), nullable=True),
+        sa.Column('price_data', sa.JSON(), nullable=True),
+        sa.Column('maintenance_data', sa.JSON(), nullable=True),
         sa.Column('negotiation_script', sa.Text(), nullable=True),
-        sa.Column('photo_urls', postgresql.ARRAY(sa.Text()), nullable=True),
-        sa.Column('annotated_photo_urls', postgresql.ARRAY(sa.Text()), nullable=True),
+        sa.Column('photo_urls', sa.Text(), nullable=True),
+        sa.Column('annotated_photo_urls', sa.Text(), nullable=True),
         sa.Column('processing_started_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('processing_completed_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=True),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=True),
         sa.Column('share_token', sa.String(length=64), nullable=True),
-        sa.PrimaryKeyConstraint('id'),
-        sa.UniqueConstraint('share_token')
+        sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_reports_vehicle_number'), 'reports', ['vehicle_number'], unique=False)
-    op.create_index(op.f('ix_reports_share_token'), 'reports', ['share_token'], unique=False)
+    op.create_index(op.f('ix_reports_share_token'), 'reports', ['share_token'], unique=True)
 
     # Create listings_cache table
     op.create_table(
         'listings_cache',
-        sa.Column('id', postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column('id', sa.String(length=36), nullable=False),
         sa.Column('make', sa.String(length=50), nullable=True),
         sa.Column('model', sa.String(length=100), nullable=True),
         sa.Column('year', sa.Integer(), nullable=True),
@@ -81,7 +78,7 @@ def upgrade() -> None:
         sa.Column('seller_type', sa.String(length=20), nullable=True),
         sa.Column('platform', sa.String(length=20), nullable=True),
         sa.Column('listing_url', sa.Text(), nullable=True),
-        sa.Column('scraped_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=True),
+        sa.Column('scraped_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=True),
         sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_listings_cache_make'), 'listings_cache', ['make'], unique=False)
@@ -94,7 +91,7 @@ def upgrade() -> None:
     # Create known_faults table
     op.create_table(
         'known_faults',
-        sa.Column('id', postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column('id', sa.String(length=36), nullable=False),
         sa.Column('make', sa.String(length=50), nullable=True),
         sa.Column('model', sa.String(length=100), nullable=True),
         sa.Column('year_from', sa.Integer(), nullable=True),

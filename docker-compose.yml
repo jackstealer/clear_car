@@ -1,89 +1,85 @@
-version: '3.8'
+x-backend: &backend
+  build: ./backend
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://clearcar:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/clearcar
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/0
+    USE_CELERY: "true"
+    UPLOAD_DIR: /app/uploads
+  volumes:
+    - uploads:/app/uploads
+  restart: unless-stopped
 
 services:
   postgres:
     image: postgres:15
-    container_name: clearcar_postgres
     environment:
       POSTGRES_USER: clearcar
-      POSTGRES_PASSWORD: clearcar123
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: clearcar
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U clearcar"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    container_name: clearcar_redis
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=4)"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: clearcar_backend
-    ports:
-      - "8000:8000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    env_file:
-      - .env
-    volumes:
-      - ./backend:/app
-      - ./backend/uploads:/app/uploads
-    command: uvicorn main:app --reload --host 0.0.0.0 --port 8000
-    environment:
-      - PYTHONUNBUFFERED=1
-
   celery_worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: clearcar_celery
+    <<: *backend
+    command: celery -A tasks.celery_app worker --loglevel=info -c 4
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
-    env_file:
-      - .env
-    volumes:
-      - ./backend:/app
-      - ./backend/uploads:/app/uploads
-    command: celery -A tasks.celery_app worker --loglevel=info -c 4
-    environment:
-      - PYTHONUNBUFFERED=1
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
-    container_name: clearcar_frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
-      - "3000:3000"
+      - "${FRONTEND_PORT:-3000}:3000"
     depends_on:
-      - backend
-    environment:
-      - NEXT_PUBLIC_API_URL=http://backend:8000
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   postgres_data:
+  uploads:

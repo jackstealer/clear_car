@@ -1,35 +1,44 @@
-"""Negotiation script generation using GPT-4o."""
+"""Negotiation script generation using OpenAI."""
+import re
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from openai import AsyncOpenAI
-from config import settings
+from config import is_configured, settings
 import json
 
 logger = logging.getLogger(__name__)
 
-client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+def _inr(amount: int) -> str:
+    """Indian digit grouping: 247320 -> 2,47,320."""
+    head, tail = divmod(int(amount), 1000)
+    if not head:
+        return str(tail)
+    return re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", str(head)) + f",{tail:03d}"
 
 
 async def generate_negotiation_script(
-    vehicle_info: Dict[str, Any],
     rto_data: Dict[str, Any],
     damage_data: Dict[str, Any],
     price_data: Dict[str, Any],
     maintenance_data: Dict[str, Any]
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """
-    Generate AI-powered negotiation script using GPT-4o.
+    Generate AI-powered negotiation script using OpenAI.
     
     Args:
-        vehicle_info: Basic vehicle information
         rto_data: RTO history data
         damage_data: Damage analysis results
         price_data: Price check results
         maintenance_data: Maintenance predictions
         
     Returns:
-        Dictionary containing negotiation script and recommendations
+        Negotiation script and recommendations, or None when there is no price to argue from
     """
+    if not price_data:
+        return None
+    if not is_configured(settings.OPENAI_API_KEY):
+        return _get_fallback_negotiation(rto_data, price_data)
+
     try:
         # Build context for GPT
         system_prompt = """You are ClearCar DealBot, an expert used car negotiation assistant for the Indian market. 
@@ -47,27 +56,26 @@ Return your response as JSON with this structure:
 
         # Build user prompt with all data
         user_prompt = _build_negotiation_prompt(
-            vehicle_info, rto_data, damage_data, price_data, maintenance_data
+            rto_data, damage_data, price_data, maintenance_data
         )
         
-        # Call GPT-4o
-        response = await client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=0.7,
-            max_tokens=800,
-            response_format={"type": "json_object"}
-        )
+        # One client per call: each report runs in its own event loop
+        async with AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=45) as client:
+            response = await client.chat.completions.create(
+                model=settings.OPENAI_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                response_format={"type": "json_object"}
+            )
         
         # Parse response
         result_text = response.choices[0].message.content
         result = json.loads(result_text)
         
         # Calculate potential savings
-        asking_price = price_data.get('asking_price_inr', 0)
+        asking_price = price_data.get('asking_price_inr') or 0
         offer_price = result.get('offer_price', 0)
         potential_savings = asking_price - offer_price if asking_price else 0
         
@@ -81,14 +89,13 @@ Return your response as JSON with this structure:
         
     except json.JSONDecodeError as e:
         logger.error(f"Error parsing GPT response: {e}")
-        return _get_fallback_negotiation(vehicle_info, price_data)
+        return _get_fallback_negotiation(rto_data, price_data)
     except Exception as e:
         logger.error(f"Error generating negotiation script: {e}")
-        return _get_fallback_negotiation(vehicle_info, price_data)
+        return _get_fallback_negotiation(rto_data, price_data)
 
 
 def _build_negotiation_prompt(
-    vehicle_info: Dict[str, Any],
     rto_data: Dict[str, Any],
     damage_data: Dict[str, Any],
     price_data: Dict[str, Any],
@@ -97,20 +104,19 @@ def _build_negotiation_prompt(
     """Build detailed prompt for GPT with all vehicle data."""
     
     # Extract key information
-    year = vehicle_info.get('year', 'Unknown')
-    make = vehicle_info.get('make', 'Unknown')
-    model = vehicle_info.get('model', 'Unknown')
+    year = rto_data.get('year') or 'Unknown'
+    make = rto_data.get('make', 'Unknown')
+    model = rto_data.get('model', 'Unknown')
     
-    asking_price = price_data.get('asking_price_inr', 0)
+    asking_price = price_data.get('asking_price_inr') or 0
     fair_price = price_data.get('fair_price_inr', 0)
-    asking_vs_market = price_data.get('asking_vs_market_pct', 0)
+    asking_vs_market = price_data.get('asking_vs_market_pct')
     
-    owner_count = rto_data.get('owner_count', 'Unknown')
-    hypothecation = rto_data.get('hypothecation', False)
-    challan_count = rto_data.get('challan_count', 0)
-    challan_amount = rto_data.get('challan_amount', 0)
+    owner_count = rto_data.get('owner_count') or 'Unknown'
+    hypothecation = {True: 'Yes (loan pending)', False: 'No'}.get(rto_data.get('hypothecation'), 'Unknown')
+    challan_count = rto_data.get('challan_count')
+    challans = 'Unknown' if challan_count is None else f"₹{rto_data.get('challan_amount') or 0:,} ({challan_count} challans)"
     
-    damage_score = damage_data.get('overall_damage_score', 0)
     repair_min = damage_data.get('total_repair_estimate_min', 0)
     repair_max = damage_data.get('total_repair_estimate_max', 0)
     total_detections = damage_data.get('total_detections', 0)
@@ -125,10 +131,23 @@ def _build_negotiation_prompt(
         for photo_detections in detections_per_photo:
             for detection in photo_detections:
                 damage_list.append(
-                    f"{detection['class_name']} ({detection['severity']}) - "
+                    f"{detection['class_name']} {detection.get('location', '')} ({detection['severity']}) - "
                     f"₹{detection['repair_cost_min']:,} to ₹{detection['repair_cost_max']:,}"
                 )
     
+    if damage_list:
+        damage = '\n'.join(damage_list)
+    elif damage_data and not damage_data.get('unavailable'):
+        damage = 'No damage detected in photos'
+    else:
+        damage = 'Not inspected: do not claim the car is damaged or undamaged'
+
+    if asking_vs_market is None:
+        asking = 'not known: do not state one'
+    else:
+        side = 'above' if asking_vs_market > 0 else 'below'
+        asking = f"₹{asking_price:,}, {abs(asking_vs_market):.1f}% {side} the fair price"
+
     # Build known faults list
     faults_list = []
     for fault in known_faults[:3]:  # Top 3 faults
@@ -137,16 +156,15 @@ def _build_negotiation_prompt(
         )
     
     prompt = f"""Vehicle: {year} {make} {model}
-Asking price: ₹{asking_price:,}
+Asking price: {asking}
 ClearCar fair price: ₹{fair_price:,}
-Market position: asking is {abs(asking_vs_market):.1f}% {'above' if asking_vs_market > 0 else 'below'} market median
 
 Owner count: {owner_count}
-Hypothecation: {'Yes (loan pending)' if hypothecation else 'No'}
-Pending challans: ₹{challan_amount:,} ({challan_count} challans)
+Hypothecation: {hypothecation}
+Pending challans: {challans}
 
-Damage found: {len(damage_list)} issues detected
-{chr(10).join(damage_list) if damage_list else 'No major damage detected'}
+Damage found:
+{damage}
 Total repair estimate: ₹{repair_min:,} to ₹{repair_max:,}
 
 Known issues for this model:
@@ -164,34 +182,48 @@ Generate:
 
 
 def _get_fallback_negotiation(
-    vehicle_info: Dict[str, Any],
+    rto_data: Dict[str, Any],
     price_data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Fallback negotiation when GPT fails."""
-    asking_price = price_data.get('asking_price_inr', 0)
+    asking_price = price_data.get('asking_price_inr') or 0
     fair_price = price_data.get('fair_price_inr', 0)
     
-    # Calculate offer (10-15% below asking)
-    offer_price = int(asking_price * 0.85) if asking_price else int(fair_price * 0.95)
-    max_price = int(asking_price * 0.92) if asking_price else fair_price
+    # Open 15% below asking, but never above the fair price
+    offer_price = min(int(asking_price * 0.85), fair_price) if asking_price else int(fair_price * 0.95)
+    max_price = min(int(asking_price * 0.92), fair_price) if asking_price else fair_price
     
-    year = vehicle_info.get('year', '')
-    make = vehicle_info.get('make', '')
-    model = vehicle_info.get('model', '')
+    year = rto_data.get('year', '')
+    make = rto_data.get('make', '')
+    model = rto_data.get('model', '')
     
-    message = f"""Hi, I'm interested in your {year} {make} {model}. 
+    too_high = " Your asking price is above that." if asking_price > fair_price else ""
 
-I've done a detailed check and found the market price is around ₹{fair_price:,}. Your asking price seems a bit high considering the vehicle's condition and history.
+    # The same two record problems the Hindi message in the frontend raises
+    records = ""
+    if rto_data.get('hypothecation'):
+        records += "The records show a loan on the car. Please keep the bank's NOC and a signed Form 35 ready.\n\n"
+    challans = rto_data.get('challan_count')
+    if challans:
+        amount = f" worth ₹{_inr(rto_data['challan_amount'])}" if rto_data.get('challan_amount') else ""
+        records += (
+            f"The records show {challans} pending challan{'s' if challans > 1 else ''}{amount}. "
+            "Please pay before the transfer, or show me the receipt.\n\n"
+        )
 
-I'd like to offer ₹{offer_price:,} for a quick deal. This is a fair price based on current market rates. Let me know if we can work this out.
+    message = f"""Hi, I'm interested in your {year} {make} {model}.
+
+{records}I've checked prices for this model and age, and a fair price is around ₹{_inr(fair_price)}.{too_high}
+
+I'd like to offer ₹{_inr(offer_price)} for a quick deal. Let me know if we can work this out.
 
 Thanks!"""
 
     return {
         'whatsapp_message': message,
         'negotiation_points': [
-            f"Market fair price is ₹{fair_price:,}",
-            f"Offering ₹{offer_price:,} for quick closure",
+            f"Market fair price is ₹{_inr(fair_price)}",
+            f"Offering ₹{_inr(offer_price)} for quick closure",
             "Ready with immediate payment"
         ],
         'offer_price': offer_price,

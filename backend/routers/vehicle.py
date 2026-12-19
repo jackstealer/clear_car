@@ -1,20 +1,21 @@
 """Vehicle history router."""
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from rate_limit import rate_limit
 from schemas.common import SuccessResponse
+from schemas.report import VehicleNumber
 from services import rto_service
-import logging
 
-logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/history/{vehicle_number}", response_model=SuccessResponse)
-async def get_vehicle_history(vehicle_number: str):
+@router.get(
+    "/history/{vehicle_number}",
+    response_model=SuccessResponse,
+    dependencies=[Depends(rate_limit)]
+)
+async def get_vehicle_history(vehicle_number: VehicleNumber):
     """Get vehicle history from RTO."""
-    try:
-        vehicle_number = vehicle_number.upper()
-        history = await rto_service.fetch_vehicle_history(vehicle_number)
-        return SuccessResponse(data=history)
-    except Exception as e:
-        logger.error(f"Error fetching vehicle history: {e}")
-        raise HTTPException(status_code=500, detail="Failed to fetch vehicle history")
+    history = await rto_service.fetch_vehicle_history(vehicle_number)
+    if history is None:
+        raise HTTPException(status_code=503, detail="Vehicle records are unavailable right now")
+    return SuccessResponse(data=history)
